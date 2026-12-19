@@ -18,6 +18,9 @@ pub enum BitaxeError {
     /// The device answered, but rejected the frequency update.
     #[error("Failed to update Bitaxe")]
     UpdateRejected,
+
+    #[error("Unexpected status: {0}")]
+    UnexpectedStatus(StatusCode),
 }
 
 /// Frequency this device should run at for the given price: below `prices.cheap`
@@ -56,7 +59,12 @@ pub async fn running_frequency(client: &reqwest::Client, bitaxe: &common::Bitaxe
     let url = format!("http://{}/api/system/info", bitaxe.host);
     tracing::info!(url = %url, "Getting Bitaxe info");
 
-    let response = client.get(url).send().await?;
+    let response = client.get(&url).send().await?;
+    if response.status() != StatusCode::OK {
+        let status = response.status();
+        tracing::error!(url = %url, status = %status, "Bitaxe info request failed");
+        return Err(BitaxeError::UnexpectedStatus(status));
+    }
     let json: Value = response.json().await?;
 
     let frequency = parse_running_frequency(&json)?;
@@ -81,11 +89,17 @@ pub async fn switch_frequency(
 
     if response.status() == StatusCode::OK {
         tracing::info!("Restarting!");
-        client
+        let restart = client
             .post(format!("http://{}/api/system/restart", bitaxe.host))
             .send()
             .await?;
-        Ok(())
+        if restart.status() == StatusCode::OK {
+            Ok(())
+        } else {
+            let status = restart.status();
+            tracing::error!(host = %bitaxe.host, status = %status, "Bitaxe restart request failed");
+            Err(BitaxeError::UnexpectedStatus(status))
+        }
     } else {
         tracing::error!(host = %bitaxe.host, "Something went wrong when updating");
         Err(BitaxeError::UpdateRejected)
@@ -350,6 +364,59 @@ mod tests {
             matches!(result, Err(crate::bitaxe::BitaxeError::UpdateRejected)),
             "expected the device-rejection variant"
         );
+        mock_patch.assert();
+        mock_restart.assert();
+    }
+
+    #[tokio::test]
+    async fn test_running_frequency_unexpected_status() {
+        let mut mock_server = mockito::Server::new_async().await;
+        let mock_info = mock_server
+            .mock("GET", "/api/system/info")
+            .with_status(500)
+            .with_header("content-type", "application/json")
+            .with_body("{\"error\": \"boom\"}")
+            .create();
+
+        let client = reqwest::Client::builder().build().unwrap();
+        let bitaxe = Bitaxe {
+            host: mock_server.url().replace("http://", ""),
+            expensive: 50,
+            default: 550,
+            cheap: 590,
+        };
+
+        let result = crate::bitaxe::running_frequency(&client, &bitaxe).await;
+        // A 500 with a JSON body must not surface as InvalidFrequency.
+        assert!(matches!(result, Err(crate::bitaxe::BitaxeError::UnexpectedStatus(_))));
+        mock_info.assert();
+    }
+
+    #[tokio::test]
+    async fn test_switch_frequency_restart_failure() {
+        let mut mock_server = mockito::Server::new_async().await;
+        let mock_patch = mock_server
+            .mock("PATCH", "/api/system")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .create();
+
+        let mock_restart = mock_server
+            .mock("POST", "/api/system/restart")
+            .with_status(500)
+            .with_header("content-type", "application/json")
+            .create();
+
+        let client = reqwest::Client::builder().build().unwrap();
+        let bitaxe = Bitaxe {
+            host: mock_server.url().replace("http://", ""),
+            expensive: 50,
+            default: 550,
+            cheap: 590,
+        };
+
+        let result = crate::bitaxe::switch_frequency(&client, &bitaxe, 590).await;
+        assert!(matches!(result, Err(crate::bitaxe::BitaxeError::UnexpectedStatus(_))));
         mock_patch.assert();
         mock_restart.assert();
     }

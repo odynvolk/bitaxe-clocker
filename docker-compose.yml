@@ -9,4 +9,13 @@ services:
       # empty directory here and starts the container anyway; the application then exits
       # and says so. The image itself ships no config to fall back to.
       - ./config.toml:/app/config.toml:ro
+    # Outbound-only daemon needs no capabilities; read-only rootfs with a writable
+    # /tmp scratch.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     restart: unless-stopped
