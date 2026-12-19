@@ -38,6 +38,16 @@ pub enum ConfigError {
 
     #[error("check_interval of {0} minutes is too large to schedule")]
     IntervalTooLarge(u64),
+
+    #[error("prices.cheap ({cheap}) is above prices.expensive ({expensive}): prices between the two would run in cheap (turbo) mode")]
+    InvertedThresholds { cheap: f64, expensive: f64 },
+
+    #[error("bitaxe {host}: {field} frequency of {value} is negative; frequencies must not be negative")]
+    NegativeFrequency {
+        host: String,
+        field: &'static str,
+        value: i32,
+    },
 }
 
 /// Turn an io failure into one an operator can act on. The two kinds worth naming both
@@ -123,10 +133,40 @@ pub struct Prices {
 /// nobody pointed it at.
 const CONFIG_PATH: &str = "config.toml";
 
+/// Fail-fast checks the parser cannot express, so a bad config stops the process at
+/// startup instead of producing wrong behaviour inside the loop.
+fn validate(config: &Config) -> Result<(), ConfigError> {
+    if config.prices.cheap > config.prices.expensive {
+        return Err(ConfigError::InvertedThresholds {
+            cheap: config.prices.cheap,
+            expensive: config.prices.expensive,
+        });
+    }
+
+    for bitaxe in &config.bitaxes {
+        for (field, value) in [
+            ("expensive", bitaxe.expensive),
+            ("default", bitaxe.default),
+            ("cheap", bitaxe.cheap),
+        ] {
+            if value < 0 {
+                return Err(ConfigError::NegativeFrequency {
+                    host: bitaxe.host.clone(),
+                    field,
+                    value,
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Parses configuration text. Kept separate from `load_config` so the rules can be
 /// tested without a file on disk at a fixed path.
 pub fn parse_config(contents: &str) -> Result<Config, ConfigError> {
     let config: Config = toml::from_str(contents)?;
+    validate(&config)?;
     Ok(config)
 }
 
@@ -304,5 +344,63 @@ mod tests {
     fn converts_minutes_to_a_duration() {
         let config = parse_config(&config_with_check_interval("2")).unwrap();
         assert_eq!(config.sleep_duration().unwrap(), std::time::Duration::from_secs(120));
+    }
+
+    fn config_with(prices: &str, bitaxe: &str) -> String {
+        format!(
+            r#"
+    check_interval = 60
+
+    [prices]
+    {prices}
+
+    [price_provider]
+    provider_type = "elpriset_just_nu"
+
+    [price_provider.elpriset_just_nu]
+    price_zone = "SE3"
+
+    [[bitaxes]]
+    host = "192.168.8.1"
+    {bitaxe}
+    "#
+        )
+    }
+
+    #[test]
+    fn inverted_price_thresholds_are_rejected_at_startup() {
+        let result = parse_config(&config_with(
+            "cheap = 0.9\n    expensive = 0.1\n    default = 0.5",
+            "expensive = 50\n    default = 500\n    cheap = 520",
+        ));
+
+        let err = result.unwrap_err().to_string();
+        assert!(
+            err.contains("0.9") && err.contains("0.1"),
+            "message must name both values: {err}"
+        );
+    }
+
+    #[test]
+    fn negative_frequency_is_rejected_with_host_and_field() {
+        let result = parse_config(&config_with(
+            "cheap = 0.1\n    expensive = 0.8\n    default = 0.5",
+            "expensive = -50\n    default = 500\n    cheap = 520",
+        ));
+
+        let err = result.unwrap_err().to_string();
+        assert!(
+            err.contains("192.168.8.1") && err.contains("expensive"),
+            "message must name host and field: {err}"
+        );
+    }
+
+    #[test]
+    fn equal_cheap_and_expensive_thresholds_are_accepted() {
+        parse_config(&config_with(
+            "cheap = 0.5\n    expensive = 0.5\n    default = 0.5",
+            "expensive = 50\n    default = 500\n    cheap = 520",
+        ))
+        .expect("equality only empties the default (middle) range, it is not an error");
     }
 }

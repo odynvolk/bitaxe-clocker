@@ -48,6 +48,11 @@ it behaves once running:
 - **`check_interval` must be a non-negative integer**, enforced while parsing. It used to
   accept a negative value, then panic on the way to building a `Duration` from inside the
   loop. An absurdly large value is now reported rather than silently wrapping.
+- **`prices.cheap` must not exceed `prices.expensive`.** With the thresholds inverted,
+  prices between the two would run in cheap (turbo) mode; startup now fails with an error
+  naming both values.
+- **Bitaxe frequencies must not be negative.** A negative frequency used to parse and then
+  be sent to the device; startup now fails naming the host and the offending field.
 - **The Docker container runs as uid 10001** rather than root, so a mounted `config.toml`
   must be world-readable.
 - **The Docker image no longer contains a default config.** It previously shipped
@@ -126,7 +131,7 @@ These options control the electricity-price thresholds that decide when the Bita
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `cheap` | `f64` | Price below this threshold triggers the **cheap** (turbo) frequency mode. |
+| `cheap` | `f64` | Price below this threshold triggers the **cheap** (turbo) frequency mode. Must not exceed `expensive`. |
 | `default` | `f64` | Fallback price used when live prices can't be fetched (not a mode trigger). |
 | `expensive` | `f64` | Price at or above this threshold triggers the **expensive** (slow) frequency mode. |
 
@@ -144,9 +149,9 @@ Each Bitaxe entry defines the frequency (in GH/s) for each price mode:
 | Key | Type | Description |
 |-----|------|-------------|
 | `host` | `String` | IP or hostname of the Bitaxe. |
-| `expensive` | `i32` | Frequency to use when electricity is expensive. |
-| `default` | `i32` | Frequency to use when electricity is at a normal price. |
-| `cheap` | `i32` | Frequency to use when electricity is cheap. |
+| `expensive` | `i32` | Frequency to use when electricity is expensive. Must not be negative. |
+| `default` | `i32` | Frequency to use when electricity is at a normal price. Must not be negative. |
+| `cheap` | `i32` | Frequency to use when electricity is cheap. Must not be negative. |
 
 ### Example
 

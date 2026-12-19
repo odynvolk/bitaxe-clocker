@@ -1,12 +1,9 @@
+# syntax=docker/dockerfile:1
+
 # Build stage
 FROM rust:1.85-slim AS builder
 
 WORKDIR /app
-
-# Install build dependencies (OpenSSL for reqwest)
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends pkg-config libssl-dev && \
-    rm -rf /var/lib/apt/lists/*
 
 # Bring in the source.
 #
@@ -23,21 +20,26 @@ COPY . .
 # the dependency versions that were reviewed and committed.
 #
 # Everything under the lockfile's declared MSRV, so this image is not yet a
-# constraint: of the 93 crates actually compiled for x86_64-unknown-linux-gnu the
-# highest requirement is 1.77 (thiserror). The 1.87 requirements in the lockfile
-# belong to wasip2/wit-bindgen, which are pruned for this target.
-RUN cargo build --release --locked
+# constraint: of the 114 crates in the x86_64-unknown-linux-gnu dependency graph the
+# highest rust-version requirement is 1.77 (thiserror). The 1.87 requirements in the
+# lockfile belong to wasip2/wit-bindgen, which are pruned for this target.
+#
+# The cache mounts persist the registry and git checkouts across builds so
+# unchanged dependencies are not re-downloaded. /app/target is deliberately not
+# cached because the runtime stage COPYs the binary from that layer.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cargo build --release --locked
 
 # Runtime stage
 FROM debian:bookworm-slim AS runtime
 
-# ca-certificates: HTTPS requests to elprisetjustnu.se
 # tzdata: the binary resolves the local timezone via chrono, and the container
 #   sets TZ below, which is meaningless without zoneinfo installed.
 # One layer, so the apt lists removed at the end cannot be resurrected by a
 # later `install` in a layer of their own.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates tzdata && \
+    apt-get install -y --no-install-recommends tzdata && \
     rm -rf /var/lib/apt/lists/*
 
 # The application exposes no ports and is never dialled, so it needs no

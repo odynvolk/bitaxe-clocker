@@ -23,6 +23,20 @@ async fn main() -> ExitCode {
     }
 }
 
+async fn process_device(
+    client: &Client,
+    bitaxe: &bitaxe_clocker::common::Bitaxe,
+    current_price: f64,
+    prices: &bitaxe_clocker::common::Prices,
+) -> Result<(), bitaxe_clocker::bitaxe::BitaxeError> {
+    if let Some(frequency) =
+        bitaxe_clocker::bitaxe::frequency_to_switch_to(client, bitaxe, current_price, prices).await?
+    {
+        bitaxe_clocker::bitaxe::switch_frequency(client, bitaxe, frequency).await?;
+    }
+    Ok(())
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Installed first, on purpose: `tracing` events emitted before a subscriber is
     // installed are discarded rather than buffered, and `load_config` emits one.
@@ -55,21 +69,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             break;
         }
 
-        for bitaxe in &config.bitaxes {
-            tracing::info!(host = %bitaxe.host, "Checking device");
-            if let Err(e) = async {
-                let current_price: f64 = price_provider.get_current_price(&client).await?;
-                if let Some(frequency) =
-                    bitaxe_clocker::bitaxe::frequency_to_switch_to(&client, bitaxe, current_price, &config.prices)
-                        .await?
-                {
-                    bitaxe_clocker::bitaxe::switch_frequency(&client, bitaxe, frequency).await?;
+        match price_provider.get_current_price(&client).await {
+            Ok(current_price) => {
+                for bitaxe in &config.bitaxes {
+                    tracing::info!(host = %bitaxe.host, "Checking device");
+                    if let Err(e) = process_device(&client, bitaxe, current_price, &config.prices).await {
+                        tracing::error!(host = %bitaxe.host, error = %e, "Error processing device");
+                    }
                 }
-                Ok::<(), Box<dyn std::error::Error>>(())
             }
-            .await
-            {
-                tracing::error!(host = %bitaxe.host, error = %e, "Error processing device");
+            // Devices cannot be evaluated without a price; skip the whole cycle.
+            Err(e) => {
+                tracing::error!(error = %e, "Failed to fetch electricity price, skipping this cycle");
             }
         }
 
